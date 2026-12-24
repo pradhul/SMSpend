@@ -5,6 +5,8 @@ import app.smspend.domain.CategoryBucket
 import app.smspend.domain.PeriodAccounting
 import app.smspend.domain.RecurringDetector
 import app.smspend.domain.SpendCategory
+import app.smspend.domain.SpendInsightText
+import app.smspend.domain.SpendInsights
 import app.smspend.util.DateRanges
 import app.smspend.util.InboxScanWindow
 import androidx.room.withTransaction
@@ -49,6 +51,8 @@ class SpendRepository(
     private val triageMutex = Mutex()
 
     companion object {
+        /** Months before last month loaded so the fuel baseline reflects the user's usual habits. */
+        const val INSIGHT_HISTORY_MONTHS = 6
         /** ± window to merge a UPI notification onto a bank SMS transaction. */
         const val UPI_MERGE_WINDOW_MS = 30L * 60 * 1000
         private const val UPI_EVENT_RETENTION_MS = 7L * 24 * 60 * 60 * 1000
@@ -370,6 +374,32 @@ class SpendRepository(
         }
 
     /**
+     * Likely causes behind this month's changes (fuel trips, one-off purchases, order
+     * patterns), detected locally. Used as evidence for Gemini and for the no-Gemini summary.
+     */
+    suspend fun detectTrendInsights(nowMs: Long = System.currentTimeMillis()): SpendInsights.Result {
+        val thisMonth = DateRanges.monthWindow(0, nowMs)
+        val lastMonth = DateRanges.monthWindow(1, nowMs)
+        val historyStart = DateRanges.monthWindow(INSIGHT_HISTORY_MONTHS, nowMs).startMs
+        val rows = txDao.listInRange(historyStart, thisMonth.endExclusiveMs)
+        return SpendInsights.analyze(
+            rows = rows,
+            lastStart = lastMonth.startMs,
+            thisStart = thisMonth.startMs,
+            thisEnd = thisMonth.endExclusiveMs,
+            nowMs = nowMs,
+        )
+    }
+
+    /**
+     * Local "What changed" bullets for when there is no Gemini key or Gemini fails:
+     * one bullet per detected cause. Empty when nothing notable was detected.
+     */
+    suspend fun localTrendBullets(): List<TrendsBullet> =
+        SpendInsightText.fallbackBullets(detectTrendInsights().insights)
+            .map { TrendsBullet(text = it.text, tone = it.tone) }
+
+    /**
      * Gemini bullet summary of what changed this month vs last (amounts, frequency,
      * missed recurring payments). Throws with a user-facing message on failure.
      */
@@ -382,6 +412,7 @@ class SpendRepository(
         if (hints.isEmpty()) {
             throw IllegalStateException("Not enough spend yet for a summary")
         }
+        val insightLines = SpendInsightText.promptLines(detectTrendInsights().insights)
         val overdue = listOverdueRecurring().map {
             UpcomingSpendHint(
                 displayName = it.displayName,
@@ -404,6 +435,7 @@ class SpendRepository(
                 )
             },
             overdue,
+            insightLines = insightLines,
         )
         return when (result) {
             is GeminiResult.Success ->

@@ -88,6 +88,7 @@ fun TrendsScreen(
     val summary by viewModel.summary.collectAsStateWithLifecycle()
     val summaryError by viewModel.summaryError.collectAsStateWithLifecycle()
     val summaryLoading by viewModel.summaryLoading.collectAsStateWithLifecycle()
+    val localSummary by viewModel.localSummary.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) { viewModel.onScreenVisible() }
 
@@ -138,6 +139,7 @@ fun TrendsScreen(
                             error = summaryError,
                             loading = summaryLoading,
                             onRefresh = viewModel::refreshSummary,
+                            localBullets = localSummary,
                         )
                     }
                     item(key = "top-hdr") {
@@ -169,6 +171,7 @@ internal fun TrendsSummaryCard(
     error: String?,
     loading: Boolean,
     onRefresh: () -> Unit,
+    localBullets: List<TrendsBullet> = emptyList(),
 ) {
     Column(
         modifier = Modifier
@@ -203,6 +206,14 @@ internal fun TrendsSummaryCard(
             }
         }
         when {
+            !hasApiKey && localBullets.isNotEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                localBullets.forEach { bullet -> TrendsSummaryBullet(bullet) }
+                Text(
+                    stringResource(R.string.trends_local_summary_no_key),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Mute,
+                )
+            }
             !hasApiKey -> Text(
                 "Add a Gemini key in Settings to get a bullet summary of what changed — what cost more, what cost less, and bills that look unpaid.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -216,6 +227,14 @@ internal fun TrendsSummaryCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = Mute,
             )
+            error != null && localBullets.isNotEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                localBullets.forEach { bullet -> TrendsSummaryBullet(bullet) }
+                Text(
+                    stringResource(R.string.trends_local_summary_gemini_failed, error),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Mute,
+                )
+            }
             error != null -> Text(
                 error,
                 style = MaterialTheme.typography.bodyMedium,

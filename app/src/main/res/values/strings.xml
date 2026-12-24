@@ -114,4 +114,7 @@
     <string name="api_key_link_open_label">open Google AI Studio in your browser</string>
     <string name="api_key_link_hint">Sign in with Google, tap Create API key, then copy it and paste it here.</string>
     <string name="api_key_link_no_browser">No browser found. Open aistudio.google.com/apikey on any device to create a key.</string>
+    <!-- Trends summary without Gemini (locally detected patterns) -->
+    <string name="trends_local_summary_no_key">Detected on this phone. Add a Gemini key in Settings for a fuller summary.</string>
+    <string name="trends_local_summary_gemini_failed">Detected on this phone. Gemini summary unavailable: %1$s</string>
 </resources>

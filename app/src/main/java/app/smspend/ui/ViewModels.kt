@@ -660,6 +660,14 @@ class TrendsViewModel(
 
     val iconNames: StateFlow<Map<String, String>> = iconNamesFlow
 
+    /** Locally detected "likely why" bullets, shown when there is no Gemini key or Gemini fails. */
+    private val _localSummary = MutableStateFlow<List<TrendsBullet>>(emptyList())
+    val localSummary: StateFlow<List<TrendsBullet>> = _localSummary
+
+    private suspend fun loadLocalSummary() {
+        _localSummary.value = runCatchingCancellable { repo.localTrendBullets() }.getOrDefault(emptyList())
+    }
+
     /**
      * Reloads the chart without clearing it, so coming back to Trends doesn't
      * flash "Loading…". Gemini bullets are requested once until the user asks again.
@@ -670,6 +678,7 @@ class TrendsViewModel(
             _monthly.value = snap
             val keys = snap.ranks.map { it.bucket.key }
             runCatchingCancellable { repo.ensureIconsForCategories(keys) }
+            loadLocalSummary()
             if (_summary.value == null && snap.ranks.isNotEmpty() &&
                 runCatchingCancellable { repo.hasGeminiKey() }.getOrDefault(false)
             ) {
@@ -679,7 +688,10 @@ class TrendsViewModel(
     }
 
     fun refreshSummary() {
-        viewModelScope.launch { loadSummary() }
+        viewModelScope.launch {
+            loadLocalSummary()
+            loadSummary()
+        }
     }
 
     private suspend fun loadSummary() {

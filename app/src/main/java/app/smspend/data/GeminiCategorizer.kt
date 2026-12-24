@@ -346,12 +346,13 @@ class GeminiCategorizer(
         categories: List<TrendsExplainHint>,
         overdueBills: List<UpcomingSpendHint>,
         nowMs: Long = System.currentTimeMillis(),
+        insightLines: List<String> = emptyList(),
     ): GeminiResult = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) return@withContext GeminiResult.Failure(400, "API key is empty")
         if (categories.isEmpty()) return@withContext GeminiResult.Failure(400, "No spend data")
         generateContent(
             apiKey,
-            trendsBulletsPrompt(categories, overdueBills, nowMs),
+            trendsBulletsPrompt(categories, overdueBills, nowMs, insightLines),
             jsonMode = true,
             responseSchema = TRENDS_BULLETS_SCHEMA,
         )
@@ -833,10 +834,11 @@ class GeminiCategorizer(
         """.trimIndent()
     }
 
-    private fun trendsBulletsPrompt(
+    internal fun trendsBulletsPrompt(
         categories: List<TrendsExplainHint>,
         overdueBills: List<UpcomingSpendHint>,
         nowMs: Long,
+        insightLines: List<String> = emptyList(),
     ): String {
         val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
         val dayOfMonth = cal.get(java.util.Calendar.DAY_OF_MONTH)
@@ -877,6 +879,27 @@ class GeminiCategorizer(
             |$lines
             """.trimMargin()
         }
+        val insightBlock = if (insightLines.isEmpty()) {
+            ""
+        } else {
+            """
+            |
+            |Detected patterns that may explain a change (computed on this phone from dates, amounts and categories):
+            |${insightLines.joinToString("\n")}
+            """.trimMargin()
+        }
+        val insightRules = if (insightLines.isEmpty()) {
+            "- Do not suggest reasons such as trips, events or one-off purchases; none were detected."
+        } else {
+            """
+            - When a detected pattern explains a category's change, combine them in ONE bullet that says what changed
+              and the likely reason, e.g. "Petrol was ₹3,200 higher than last month, likely because of 2 trips
+              (around 5-6 Dec and 19-20 Dec)".
+            - A trip is an inference: always hedge it with "likely" or "probably". Mention toll, hotel or meal
+              spends near the same dates only when the pattern lists them.
+            - Never add trips, dates, counts, merchants or reasons that are not in the detected patterns.
+            """.trimIndent()
+        }
 
         return """
             You write the "What changed" summary for an Indian user's personal spend tracker.
@@ -884,7 +907,7 @@ class GeminiCategorizer(
             so this month is still in progress — always compare honestly using "so far".
 
             Category facts (this month so far vs last month full):
-            $categoryLines$overdueBlock
+            $categoryLines$overdueBlock$insightBlock
 
             Write 3 to 7 bullet points as a JSON array: [{"text":"…","tone":"more|less|warning|info"}, …]
 
@@ -901,7 +924,8 @@ class GeminiCategorizer(
             - tone is "more" when the category costs more than last month, "less" when it costs less,
               "warning" only for missed recurring payments, "info" for other notable facts
               (e.g. one shop dominating a category).
-            - Each bullet under 25 words, friendly and factual. No advice, no guilt-tripping.
+            $insightRules
+            - Each bullet under 25 words (up to 35 when it gives a likely reason), friendly and factual. No advice, no guilt-tripping.
             - Amounts in whole rupees with the ₹ sign and Indian grouping.
         """.trimIndent()
     }
