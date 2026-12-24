@@ -20,6 +20,8 @@ import app.smspend.data.MonthlySpendTrend
 import app.smspend.data.MonthSpendReport
 import app.smspend.data.SpendReportExporter
 import app.smspend.data.TrendsBullet
+import app.smspend.data.TripAnswerEntity
+import app.smspend.data.TripCheckState
 import app.smspend.domain.RecurringDetector
 import app.smspend.domain.SpendCategory
 import app.smspend.ui.theme.ThemeMode
@@ -664,6 +666,77 @@ class TrendsViewModel(
     private val _localSummary = MutableStateFlow<List<TrendsBullet>>(emptyList())
     val localSummary: StateFlow<List<TrendsBullet>> = _localSummary
 
+    private val _tripCheck = MutableStateFlow(TripCheckState(null, emptyList(), emptyList()))
+    val tripCheck: StateFlow<TripCheckState> = _tripCheck
+
+    /** Set right after Yes so the user can optionally name the trip (skippable). */
+    private val _namingAnswerId = MutableStateFlow<Long?>(null)
+    val namingAnswerId: StateFlow<Long?> = _namingAnswerId
+
+    private suspend fun loadTripCheck() {
+        _tripCheck.value = runCatchingCancellable { repo.tripCheckState() }
+            .getOrDefault(TripCheckState(null, emptyList(), emptyList()))
+    }
+
+    private suspend fun afterAnswerChanged() {
+        loadTripCheck()
+        loadLocalSummary()
+        if (runCatchingCancellable { repo.hasGeminiKey() }.getOrDefault(false) && _summary.value != null) {
+            loadSummary()
+        }
+    }
+
+    fun answerTripQuestion(yes: Boolean) {
+        val q = _tripCheck.value.question ?: return
+        viewModelScope.launch {
+            runCatchingCancellable {
+                repo.answerTrip(q, if (yes) TripAnswerEntity.YES else TripAnswerEntity.NO)
+            }
+            if (yes) {
+                _namingAnswerId.value = runCatchingCancellable { repo.tripCheckState() }.getOrNull()
+                    ?.answers?.sortedByDescending { it.answeredAt }?.firstOrNull { row -> row.answer == TripAnswerEntity.YES && q.startMs <= row.endMs && row.startMs <= q.endMs }
+                    ?.id
+            }
+            afterAnswerChanged()
+        }
+    }
+
+    fun dismissTripQuestion() {
+        val q = _tripCheck.value.question ?: return
+        viewModelScope.launch {
+            runCatchingCancellable { repo.answerTrip(q, TripAnswerEntity.DISMISSED) }
+            loadTripCheck()
+        }
+    }
+
+    fun nameConfirmedTrip(name: String) {
+        val id = _namingAnswerId.value
+        _namingAnswerId.value = null
+        if (id == null || name.isBlank()) return
+        viewModelScope.launch {
+            runCatchingCancellable { repo.updateTripAnswer(id, TripAnswerEntity.YES, name) }
+            afterAnswerChanged()
+        }
+    }
+
+    fun skipTripName() {
+        _namingAnswerId.value = null
+    }
+
+    fun changeTripAnswer(id: Long, answer: String, name: String) {
+        viewModelScope.launch {
+            runCatchingCancellable { repo.updateTripAnswer(id, answer, name) }
+            afterAnswerChanged()
+        }
+    }
+
+    fun forgetTripAnswer(id: Long) {
+        viewModelScope.launch {
+            runCatchingCancellable { repo.deleteTripAnswer(id) }
+            afterAnswerChanged()
+        }
+    }
+
     private suspend fun loadLocalSummary() {
         _localSummary.value = runCatchingCancellable { repo.localTrendBullets() }.getOrDefault(emptyList())
     }
@@ -679,6 +752,7 @@ class TrendsViewModel(
             val keys = snap.ranks.map { it.bucket.key }
             runCatchingCancellable { repo.ensureIconsForCategories(keys) }
             loadLocalSummary()
+            loadTripCheck()
             if (_summary.value == null && snap.ranks.isNotEmpty() &&
                 runCatchingCancellable { repo.hasGeminiKey() }.getOrDefault(false)
             ) {
@@ -690,6 +764,7 @@ class TrendsViewModel(
     fun refreshSummary() {
         viewModelScope.launch {
             loadLocalSummary()
+            loadTripCheck()
             loadSummary()
         }
     }

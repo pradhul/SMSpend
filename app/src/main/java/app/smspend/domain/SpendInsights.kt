@@ -59,6 +59,12 @@ object SpendInsights {
     const val PATTERN_MIN_RISE_FRACTION = 0.2
     /** Fuel must rise by at least this share of last month's fuel before trips are offered as the reason. */
     const val MIN_FUEL_RISE_FRACTION = 0.15
+    /** Same-day candidate: fills at different pumps at least this far apart. */
+    const val SAME_DAY_MIN_GAP_MS = 3 * HOUR_MS
+    /** Same-day candidate: each fill at least this share of a typical fill. */
+    const val SAME_DAY_MIN_FILL_FRACTION = 0.5
+    /** Days added around the usual "close" limit when answers clearly say trips were missed. */
+    const val LEARNED_WIDEN_DAYS = 1
 
     enum class InsightKind { FUEL_TRIPS, ONE_OFF, MORE_SMALL_ORDERS, FEWER_BIGGER_ORDERS }
 
@@ -97,7 +103,12 @@ object SpendInsights {
         val paymentCount: Int,
         /** (time, amount) of each payment folded into this stop. */
         val payments: List<Pair<Long, Long>> = emptyList(),
+        val sourceKeys: List<String> = emptyList(),
+        val merchants: List<String> = emptyList(),
     )
+
+    /** One fuel payment after duplicate removal (used for same-day trip candidates). */
+    data class FuelPayment(val at: Long, val amountPaise: Long, val merchant: String, val sourceKey: String)
 
     data class Trip(
         val startMs: Long,
@@ -108,12 +119,48 @@ object SpendInsights {
         val stays: Int = 0,
         val diningAway: Int = 0,
         val payments: List<Pair<Long, Long>> = emptyList(),
+        /** Every fill happened on one calendar day (asked about, never counted unless confirmed/learned). */
+        val sameDay: Boolean = false,
+        val differentPumps: Boolean = false,
+        /** Stable identity: sorted immutable source keys (sms:<id>) of the fuel payments. */
+        val sourceKeys: List<String> = emptyList(),
+        /** User's answer, if any. */
+        val verdict: TripVerdict = TripVerdict.NONE,
+        /** User-given short name for a confirmed trip. */
+        val name: String = "",
+        /** Counted in summaries (detected/learned and not rejected, or confirmed). */
+        val counted: Boolean = true,
+        /** Worth asking the user about (plausible). */
+        val askable: Boolean = true,
+        // Features kept for learning
+        val maxGapDays: Int = 0,
+        val usualGapDays: Double? = null,
+        val typicalFillPaise: Long = 0,
     ) {
+        val confirmed: Boolean get() = verdict == TripVerdict.YES
+        val rejected: Boolean get() = verdict == TripVerdict.NO
         val supportingSignals: Int get() = (if (tolls > 0) 1 else 0) + (if (stays > 0) 1 else 0) + (if (diningAway > 0) 1 else 0)
     }
 
+    enum class TripVerdict { NONE, YES, NO, DISMISSED }
+
+    /** One stored answer, as the detector needs it (plain data, no Room types). */
+    data class TripAnswer(
+        val id: Long,
+        val verdict: TripVerdict,
+        val name: String,
+        val sourceKeys: Set<String>,
+        val startMs: Long,
+        val endMs: Long,
+        val sameDay: Boolean,
+    )
+
     data class Result(
         val insights: List<Insight>,
+        /** Every trip candidate found (counted or not, answered or not), oldest first. */
+        val candidates: List<Trip> = emptyList(),
+        /** Best unanswered candidate to ask about next, if any. */
+        val question: Trip? = null,
         val fuelStops: List<FuelStop>,
         val usualGapDays: Double?,
         val closeGapDays: Int,
@@ -132,6 +179,7 @@ object SpendInsights {
         thisEnd: Long,
         nowMs: Long,
         zone: TimeZone = TimeZone.getDefault(),
+        answers: List<TripAnswer> = emptyList(),
     ): Result {
         val debits = countableSpend(rows)
         val credits = rows.filter { it.isCredit() && it.countsTowardTotals() }
@@ -142,20 +190,56 @@ object SpendInsights {
         )
         val stops = fuelStops(fuelPayments, zone)
         val baseline = usualGapDays(stops)
-        val closeDays = closeGapDays(baseline)
+        val baseClose = closeGapDays(baseline)
+        val model = TripLearning.model(answers)
+        val closeDays = baseClose + if (model.widenClusters) LEARNED_WIDEN_DAYS else 0
         val typicalFill = medianLong(stops.map { it.amountPaise }) ?: 0L
 
         val tolls = debits.filter { isToll(it) }
         val stays = debits.filter { isStay(it) }
         val dining = debits.filter { categoryKey(it) == SpendCategory.FOOD_DINING.name }
 
-        val clusters = tripClusters(stops, closeDays, typicalFill, baseline)
+        val frequentSmall = baseline != null && baseline < 3.0
+        val multiDay = tripClusters(stops, closeDays, typicalFill, baseline, zone)
             .map { c -> withSupport(c, tolls, stays, dining, zone) }
-            // A frequent small-amount filler only gets a "trip" when something else backs it up.
-            .filter { baseline == null || baseline >= 3.0 || it.supportingSignals > 0 }
+            .map { c ->
+                val backed = c.supportingSignals > 0
+                val detected = !frequentSmall || backed
+                val strictDrop = model.strictClusters && !backed
+                c.copy(
+                    counted = (detected || (frequentSmall && model.countFrequentSmall)) && !strictDrop,
+                    // Frequent small fillers aren't asked about unless something backs the cluster
+                    // up — unless strict mode stopped counting it, so the user can correct that.
+                    askable = !frequentSmall || backed || strictDrop,
+                    maxGapDays = maxGapDays(c, stops, zone),
+                    usualGapDays = baseline,
+                    typicalFillPaise = typicalFill,
+                )
+            }
+        val sameDay = sameDayCandidates(dedupeFuel(fuelPayments), stops, typicalFill, baseline, zone)
+            .map { c -> withSupport(c, tolls, stays, dining, zone) }
+            .filter { sd -> multiDay.none { overlaps(sd, it) } }
+            .map { c ->
+                c.copy(
+                    counted = model.countSameDay || c.supportingSignals > 0 && model.countSameDayWithSupport,
+                    askable = true,
+                    usualGapDays = baseline,
+                    typicalFillPaise = typicalFill,
+                )
+            }
+
+        val matched = matchAnswers((multiDay + sameDay).sortedBy { it.startMs }, answers, zone)
+        val candidates = matched.map { t ->
+            when (t.verdict) {
+                TripVerdict.YES -> t.copy(counted = true)
+                TripVerdict.NO -> t.copy(counted = false)
+                else -> t
+            }
+        }
+        val countedTrips = candidates.filter { it.counted }
 
         val insights = mutableListOf<Insight>()
-        fuelTripInsight(debits, clusters, lastStart, thisStart, thisEnd)?.let { insights += it }
+        fuelTripInsight(debits, countedTrips, lastStart, thisStart, thisEnd)?.let { insights += it }
 
         val byCat = debits.groupBy { categoryKey(it) }
         for ((key, txs) in byCat) {
@@ -169,8 +253,104 @@ object SpendInsights {
             fuelStops = stops,
             usualGapDays = baseline,
             closeGapDays = closeDays,
+            candidates = candidates,
+            question = pickQuestion(candidates, lastStart, nowMs),
         )
     }
+
+    private fun overlaps(a: Trip, b: Trip): Boolean = a.startMs <= b.endMs && b.startMs <= a.endMs
+
+    private fun maxGapDays(t: Trip, stops: List<FuelStop>, zone: TimeZone): Int {
+        val inTrip = stops.filter { it.startMs >= t.startMs && it.startMs <= t.endMs }
+        return inTrip.zipWithNext { x, y -> (dayIndex(y.startMs, zone) - dayIndex(x.startMs, zone)).toInt() }.maxOrNull() ?: 0
+    }
+
+    /**
+     * Same-day candidates: one same-day stop made of 2+ fills at DIFFERENT pumps, at least
+     * [SAME_DAY_MIN_GAP_MS] apart, each at least half a typical fill. Never counted on its own.
+     */
+    fun sameDayCandidates(
+        deduped: List<TransactionEntity>,
+        stops: List<FuelStop>,
+        typicalFillPaise: Long,
+        usualGap: Double?,
+        zone: TimeZone = TimeZone.getDefault(),
+    ): List<Trip> {
+        val byKey = deduped.associateBy { it.effectiveSourceKey() }
+        val out = mutableListOf<Trip>()
+        for (s in stops) {
+            if (s.payments.size < 2) continue
+            val pays = s.sourceKeys.mapNotNull { byKey[it] }.sortedBy { it.occurredAt }
+            if (pays.size < 2) continue
+            if (pays.map { dayIndex(it.occurredAt, zone) }.distinct().size != 1) continue
+            if (pays.map { merchantOf(it) }.distinct().size < 2) continue
+            if (pays.zipWithNext { a, b -> b.occurredAt - a.occurredAt }.none { it >= SAME_DAY_MIN_GAP_MS }) continue
+            if (typicalFillPaise > 0 && pays.any { it.amountPaise < typicalFillPaise * SAME_DAY_MIN_FILL_FRACTION }) continue
+            out += Trip(
+                startMs = pays.first().occurredAt,
+                endMs = pays.last().occurredAt,
+                fuelPaise = pays.sumOf { it.amountPaise },
+                stops = pays.size,
+                payments = pays.map { it.occurredAt to it.amountPaise },
+                sameDay = true,
+                differentPumps = true,
+                sourceKeys = pays.map { it.effectiveSourceKey() }.sorted(),
+                counted = false,
+            )
+        }
+        return out
+    }
+
+    /**
+     * Attaches stored answers to candidates. Source keys (sms:<id>, stable across rescans) win;
+     * otherwise overlapping dates of the same kind (same-day vs multi-day) match, so a late SMS
+     * or a new fill that extends a trip keeps the answer. Each answer is used once.
+     */
+    fun matchAnswers(candidates: List<Trip>, answers: List<TripAnswer>, zone: TimeZone = TimeZone.getDefault()): List<Trip> {
+        if (answers.isEmpty()) return candidates
+        val used = mutableSetOf<Long>()
+        val result = candidates.toMutableList()
+        // 1. shared source keys, best overlap first
+        val pairs = mutableListOf<Triple<Int, TripAnswer, Int>>()
+        candidates.forEachIndexed { i, c ->
+            for (a in answers) {
+                val shared = c.sourceKeys.count { it in a.sourceKeys }
+                if (shared > 0) pairs += Triple(i, a, shared)
+            }
+        }
+        for ((i, a, _) in pairs.sortedByDescending { it.third }) {
+            if (a.id in used || result[i].verdict != TripVerdict.NONE) continue
+            used += a.id
+            result[i] = result[i].copy(verdict = a.verdict, name = a.name)
+        }
+        // 2. overlapping days, same kind
+        candidates.forEachIndexed { i, c ->
+            if (result[i].verdict != TripVerdict.NONE) return@forEachIndexed
+            val cs = dayIndex(c.startMs, zone)
+            val ce = dayIndex(c.endMs, zone)
+            val a = answers.filter { it.id !in used && it.sameDay == c.sameDay }
+                .filter { dayIndex(it.startMs, zone) <= ce && cs <= dayIndex(it.endMs, zone) }
+                .maxByOrNull { it.id } ?: return@forEachIndexed
+            used += a.id
+            result[i] = result[i].copy(verdict = a.verdict, name = a.name)
+        }
+        return result
+    }
+
+    /**
+     * Next question: unanswered (not dismissed) plausible candidates from last month or this
+     * month, most useful first — counted before uncounted, supported before unsupported,
+     * this month before last, then most recent.
+     */
+    fun pickQuestion(candidates: List<Trip>, lastStart: Long, nowMs: Long): Trip? =
+        candidates
+            .filter { it.verdict == TripVerdict.NONE && it.askable && it.endMs >= lastStart && it.startMs <= nowMs }
+            .sortedWith(
+                compareByDescending<Trip> { it.counted }
+                    .thenByDescending { it.supportingSignals }
+                    .thenByDescending { it.startMs },
+            )
+            .firstOrNull()
 
     // ---- Shared filtering --------------------------------------------------------------
 
@@ -246,19 +426,22 @@ object SpendInsights {
      *  - any payments within 2 h, or within 6 h on the same day → one stop;
      *  - otherwise payments on the same calendar day → one stop.
      */
-    fun fuelStops(payments: List<TransactionEntity>, zone: TimeZone = TimeZone.getDefault()): List<FuelStop> {
-        val sorted = payments.sortedBy { it.occurredAt }
-        // 1. duplicates
+    fun dedupeFuel(payments: List<TransactionEntity>): List<TransactionEntity> {
         val deduped = mutableListOf<TransactionEntity>()
-        for (p in sorted) {
+        for (p in payments.sortedBy { it.occurredAt }) {
             val dup = deduped.any { q ->
                 q.amountPaise == p.amountPaise && merchantOf(q) == merchantOf(p) &&
                     p.occurredAt - q.occurredAt <= DUPLICATE_WINDOW_MS
             }
             if (!dup) deduped += p
         }
+        return deduped
+    }
+
+    fun fuelStops(payments: List<TransactionEntity>, zone: TimeZone = TimeZone.getDefault()): List<FuelStop> {
+        val deduped = dedupeFuel(payments)
         // 2. group into stops
-        data class Acc(var start: Long, var end: Long, var amount: Long, var count: Int, val merchants: MutableSet<String>, val payments: MutableList<Pair<Long, Long>>)
+        data class Acc(var start: Long, var end: Long, var amount: Long, var count: Int, val merchants: MutableSet<String>, val payments: MutableList<Pair<Long, Long>>, val keys: MutableList<String>)
         val stops = mutableListOf<Acc>()
         for (p in deduped) {
             val last = stops.lastOrNull()
@@ -277,11 +460,12 @@ object SpendInsights {
                 last.count += 1
                 last.merchants += merchantOf(p)
                 last.payments += p.occurredAt to p.amountPaise
+                last.keys += p.effectiveSourceKey()
             } else {
-                stops += Acc(p.occurredAt, p.occurredAt, p.amountPaise, 1, mutableSetOf(merchantOf(p)), mutableListOf(p.occurredAt to p.amountPaise))
+                stops += Acc(p.occurredAt, p.occurredAt, p.amountPaise, 1, mutableSetOf(merchantOf(p)), mutableListOf(p.occurredAt to p.amountPaise), mutableListOf(p.effectiveSourceKey()))
             }
         }
-        return stops.map { FuelStop(it.start, it.end, it.amount, it.count, it.payments.toList()) }
+        return stops.map { FuelStop(it.start, it.end, it.amount, it.count, it.payments.toList(), it.keys.toList(), it.merchants.toList()) }
     }
 
     // ---- Baseline ----------------------------------------------------------------------
@@ -342,6 +526,8 @@ object SpendInsights {
                 fuelPaise = total,
                 stops = g.size,
                 payments = g.flatMap { it.payments },
+                sourceKeys = g.flatMap { it.sourceKeys }.sorted(),
+                differentPumps = g.flatMap { it.merchants }.distinct().size > 1,
             )
         }
     }

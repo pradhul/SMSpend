@@ -89,6 +89,8 @@ fun TrendsScreen(
     val summaryError by viewModel.summaryError.collectAsStateWithLifecycle()
     val summaryLoading by viewModel.summaryLoading.collectAsStateWithLifecycle()
     val localSummary by viewModel.localSummary.collectAsStateWithLifecycle()
+    val tripCheck by viewModel.tripCheck.collectAsStateWithLifecycle()
+    val namingAnswerId by viewModel.namingAnswerId.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) { viewModel.onScreenVisible() }
 
@@ -141,6 +143,28 @@ fun TrendsScreen(
                             onRefresh = viewModel::refreshSummary,
                             localBullets = localSummary,
                         )
+                    }
+                    if (tripCheck.question != null || namingAnswerId != null) {
+                        item(key = "trip-question") {
+                            TripQuestionCard(
+                                question = tripCheck.question,
+                                namingAnswerId = namingAnswerId,
+                                onYes = { viewModel.answerTripQuestion(true) },
+                                onNo = { viewModel.answerTripQuestion(false) },
+                                onDismiss = viewModel::dismissTripQuestion,
+                                onSaveName = viewModel::nameConfirmedTrip,
+                                onSkipName = viewModel::skipTripName,
+                            )
+                        }
+                    }
+                    if (tripCheck.answers.isNotEmpty()) {
+                        item(key = "trip-answers") {
+                            TripAnswersCard(
+                                answers = tripCheck.answers,
+                                onChange = viewModel::changeTripAnswer,
+                                onForget = viewModel::forgetTripAnswer,
+                            )
+                        }
                     }
                     item(key = "top-hdr") {
                         Spacer(modifier = Modifier.height(4.dp))

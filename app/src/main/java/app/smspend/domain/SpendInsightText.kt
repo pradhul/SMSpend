@@ -35,16 +35,49 @@ object SpendInsightText {
         return if (bits.isEmpty()) "" else "; nearby: " + bits.joinToString(", ")
     }
 
+    const val MAX_TRIP_NAME_CHARS = 30
+
+    /**
+     * A user-typed trip name made safe to embed as plain data: letters, digits, spaces and
+     * simple punctuation only, whitespace collapsed, at most [MAX_TRIP_NAME_CHARS] characters.
+     */
+    fun cleanTripName(raw: String): String =
+        raw.map { c -> if (c.isLetterOrDigit() || c in ALLOWED_NAME_PUNCTUATION) c else ' ' }
+            .joinToString("")
+            .split(' ')
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+            .take(MAX_TRIP_NAME_CHARS)
+            .trim()
+
+    private const val ALLOWED_NAME_PUNCTUATION = " .,-'&/"
+
+    private fun tripLabel(t: SpendInsights.Trip, zone: TimeZone): String {
+        val dates = dateRange(t.startMs, t.endMs, zone)
+        val name = if (t.confirmed) cleanTripName(t.name) else ""
+        return if (name.isNotEmpty()) "$name, $dates" else dates
+    }
+
     /** Evidence lines for the Gemini prompt. Merchant names only for one-off purchases. */
     fun promptLines(insights: List<SpendInsights.Insight>, zone: TimeZone = TimeZone.getDefault()): List<String> =
         insights.take(4).map { i ->
             when (i.kind) {
                 SpendInsights.InsightKind.FUEL_TRIPS -> {
                     val trips = i.trips.joinToString("; ") { t ->
-                        "around ${dateRange(t.startMs, t.endMs, zone)} (${plural(t.stops, "fuel stop", "fuel stops")}, " +
+                        val label = if (t.confirmed) "CONFIRMED by the user" else "likely"
+                        val named = cleanTripName(t.name).takeIf { t.confirmed && it.isNotEmpty() }
+                        "$label, around ${dateRange(t.startMs, t.endMs, zone)}" +
+                            (if (named != null) ", user-given name: '$named'" else "") +
+                            " (${plural(t.stops, "fuel stop", "fuel stops")}, " +
                             "${t.fuelPaise.paiseToCompactRupees()} fuel${support(t)})"
                     }
-                    "- Fuel trips: ${plural(i.trips.size, "likely trip", "likely trips")} this month vs " +
+                    val confirmed = i.trips.count { it.confirmed }
+                    val head = when (confirmed) {
+                        0 -> plural(i.trips.size, "likely trip", "likely trips")
+                        i.trips.size -> plural(i.trips.size, "trip", "trips") + " (confirmed by the user)"
+                        else -> "${i.trips.size} trips ($confirmed confirmed by the user, the rest likely)"
+                    }
+                    "- Fuel trips: $head this month vs " +
                         "${i.lastMonthTrips} last month — $trips. Fuel is ${i.deltaPaise.paiseToCompactRupees()} higher than last month."
                 }
                 SpendInsights.InsightKind.ONE_OFF -> {
@@ -73,15 +106,22 @@ object SpendInsightText {
             when (i.kind) {
                 SpendInsights.InsightKind.FUEL_TRIPS -> {
                     val n = i.trips.size
-                    val dates = i.trips.joinToString(", ") { dateRange(it.startMs, it.endMs, zone) }
+                    val dates = i.trips.joinToString(", ") { tripLabel(it, zone) }
+                    val confirmed = i.trips.count { it.confirmed }
+                    val reason = when (confirmed) {
+                        0 -> "likely because of " + plural(n, "trip", "trips")
+                        n -> "because of " + (if (n == 1) "your trip" else "your $n trips")
+                        else -> "because of " + plural(confirmed, "trip", "trips") + " you confirmed and " +
+                            "likely ${n - confirmed} more"
+                    }
                     val backed = buildList {
                         if (i.trips.any { it.tolls > 0 }) add("toll")
                         if (i.trips.any { it.stays > 0 }) add("hotel")
                         if (i.trips.any { it.diningAway > 0 }) add("meal")
                     }
                     Bullet(
-                        "Fuel was ${i.deltaPaise.paiseToCompactRupees()} higher than last month, likely because of " +
-                            plural(n, "trip", "trips") + " (around $dates)" +
+                        "Fuel was ${i.deltaPaise.paiseToCompactRupees()} higher than last month, $reason" +
+                            " (around $dates)" +
                             if (backed.isNotEmpty()) ", with ${backed.joinToString(" and ")} spends around the same dates." else ".",
                         more,
                     )

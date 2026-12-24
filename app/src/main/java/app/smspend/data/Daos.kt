@@ -481,3 +481,21 @@ interface SelfTransferPairDao {
     @Query("DELETE FROM self_transfer_pairs WHERE pairKey = :pairKey")
     suspend fun delete(pairKey: String)
 }
+
+@Dao
+interface TripAnswerDao {
+    @Upsert
+    suspend fun upsert(entity: TripAnswerEntity): Long
+
+    @Query("SELECT * FROM trip_answers ORDER BY startMs DESC")
+    suspend fun listAll(): List<TripAnswerEntity>
+
+    @Query("SELECT * FROM trip_answers WHERE id = :id LIMIT 1")
+    suspend fun get(id: Long): TripAnswerEntity?
+
+    @Query("DELETE FROM trip_answers WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("DELETE FROM trip_answers")
+    suspend fun clearAll()
+}

@@ -367,3 +367,46 @@ data class UpiEventEntity(
     val note: String,
     val postedAt: Long,
 )
+
+/**
+ * The user's answer to "Was this a trip?" on Trends, with the features of the candidate
+ * at the time of answering so later detection can learn from it. Stays on the phone.
+ *
+ * Identity: [sourceKeys] are the immutable `sms:<id>` keys of the fuel payments, so an
+ * answer survives rescans (which may recreate rows with new ids). Dates are a fallback
+ * match when payments were merged or the trip grew.
+ */
+@Entity(tableName = "trip_answers")
+data class TripAnswerEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    /** YES, NO or DISMISSED. */
+    val answer: String,
+    /** Optional short name the user gave a confirmed trip. */
+    val name: String = "",
+    /** Comma-separated sorted source keys of the fuel payments. */
+    val sourceKeys: String,
+    val startMs: Long,
+    val endMs: Long,
+    val sameDay: Boolean,
+    val differentPumps: Boolean,
+    val stops: Int,
+    val fuelPaise: Long,
+    val typicalFillPaise: Long,
+    /** Largest gap in days between consecutive stops of the trip. */
+    val maxGapDays: Int,
+    /** The user's usual gap between fills in days, or -1 when unknown. */
+    val usualGapDays: Double,
+    val tolls: Int,
+    val stays: Int,
+    val meals: Int,
+    val answeredAt: Long = System.currentTimeMillis(),
+) {
+    fun sourceKeySet(): Set<String> =
+        sourceKeys.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    companion object {
+        const val YES = "YES"
+        const val NO = "NO"
+        const val DISMISSED = "DISMISSED"
+    }
+}
