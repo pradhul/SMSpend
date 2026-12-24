@@ -22,8 +22,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LearnedTxDecisionEntity::class,
         SelfTransferPairEntity::class,
         AiSmsVerdictEntity::class,
+        TripAnswerEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = true,
 )
 abstract class SmSpendDatabase : RoomDatabase() {
@@ -40,6 +41,7 @@ abstract class SmSpendDatabase : RoomDatabase() {
     abstract fun learnedTxDecisions(): LearnedTxDecisionDao
     abstract fun selfTransferPairs(): SelfTransferPairDao
     abstract fun aiSmsVerdicts(): AiSmsVerdictDao
+    abstract fun tripAnswers(): TripAnswerDao
 
     companion object {
         @Volatile private var instance: SmSpendDatabase? = null
@@ -424,6 +426,32 @@ abstract class SmSpendDatabase : RoomDatabase() {
             }
         }
 
+        /** v1.5.0: trip confirmations (Trends "Was this a trip?"). Additive only. */
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS trip_answers (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "answer TEXT NOT NULL, " +
+                        "name TEXT NOT NULL, " +
+                        "sourceKeys TEXT NOT NULL, " +
+                        "startMs INTEGER NOT NULL, " +
+                        "endMs INTEGER NOT NULL, " +
+                        "sameDay INTEGER NOT NULL, " +
+                        "differentPumps INTEGER NOT NULL, " +
+                        "stops INTEGER NOT NULL, " +
+                        "fuelPaise INTEGER NOT NULL, " +
+                        "typicalFillPaise INTEGER NOT NULL, " +
+                        "maxGapDays INTEGER NOT NULL, " +
+                        "usualGapDays REAL NOT NULL, " +
+                        "tolls INTEGER NOT NULL, " +
+                        "stays INTEGER NOT NULL, " +
+                        "meals INTEGER NOT NULL, " +
+                        "answeredAt INTEGER NOT NULL)",
+                )
+            }
+        }
+
         /** Every migration, in order. Shared with the migration tests. */
         val ALL_MIGRATIONS: Array<Migration>
             get() = arrayOf(
@@ -439,6 +467,7 @@ abstract class SmSpendDatabase : RoomDatabase() {
                 MIGRATION_10_11,
                 MIGRATION_11_12,
                 MIGRATION_12_13,
+                MIGRATION_13_14,
             )
 
         fun get(context: Context): SmSpendDatabase =

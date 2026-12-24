@@ -105,6 +105,38 @@ class MigrationTest {
             assertEquals(i + 1, all[i].startVersion)
             assertEquals(i + 2, all[i].endVersion)
         }
-        assertEquals(13, all.last().endVersion)
+        assertEquals(14, all.last().endVersion)
+    }
+    @Test
+    fun migrate13To14_addsTripAnswersAndKeepsRows() {
+        helper.createDatabase(dbName, 13).use { db ->
+            db.execSQL(
+                """
+                INSERT INTO transactions (id, smsId, amountPaise, merchantRaw, merchantKey, category,
+                    occurredAt, bodySnippet, sender, dedupKey, note, aiStatus, type, statusTag,
+                    cardLast4, sourceKey, parseSource)
+                VALUES (9, 77, 150000, 'HP Petrol Pump', 'hp petrol pump', 'FUEL', 1700000000000,
+                    'Rs 1500 debited', 'AX-HDFCBK', 'DEBIT:f', '', 'DONE', 'DEBIT', '',
+                    '', 'sms:77', 'RULE')
+                """.trimIndent(),
+            )
+        }
+        val db = helper.runMigrationsAndValidate(dbName, 14, true, SmSpendDatabase.MIGRATION_13_14)
+        db.query("SELECT merchantRaw FROM transactions WHERE id = 9").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("HP Petrol Pump", c.getString(0))
+        }
+        db.execSQL(
+            "INSERT INTO trip_answers (answer, name, sourceKeys, startMs, endMs, sameDay, differentPumps, " +
+                "stops, fuelPaise, typicalFillPaise, maxGapDays, usualGapDays, tolls, stays, meals, answeredAt) " +
+                "VALUES ('YES', 'Goa', 'sms:77', 1, 2, 0, 1, 2, 300000, 150000, 1, 8.0, 1, 0, 0, 3)",
+        )
+        db.query("SELECT answer, name, usualGapDays FROM trip_answers").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("YES", c.getString(0))
+            assertEquals("Goa", c.getString(1))
+            assertEquals(8.0, c.getDouble(2), 0.0)
+        }
+        db.close()
     }
 }

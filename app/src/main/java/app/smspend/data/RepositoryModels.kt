@@ -193,3 +193,25 @@ data class CardBillBalance(
 
 /** Indian grouping like the rest of the app (was western "%,.0f": "1,234,567"). */
 internal fun formatPaiseShort(paise: Long): String = paise.paiseToPlainRupees()
+
+/** A stored trip answer as shown in the "Your trip answers" list. */
+data class TripAnswerRow(
+    val id: Long,
+    val answer: String,
+    val name: String,
+    val startMs: Long,
+    val endMs: Long,
+    val stops: Int,
+    val fuelPaise: Long,
+    val tolls: Int,
+    val stays: Int,
+    val meals: Int,
+    val sameDay: Boolean,
+    val answeredAt: Long,
+)
+
+data class TripCheckState(
+    val question: app.smspend.domain.SpendInsights.Trip?,
+    val answers: List<TripAnswerRow>,
+    val detectedTrips: List<app.smspend.domain.SpendInsights.Trip>,
+)

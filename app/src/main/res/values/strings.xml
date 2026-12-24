@@ -114,4 +114,52 @@
     <string name="api_key_link_open_label">open Google AI Studio in your browser</string>
     <string name="api_key_link_hint">Sign in with Google, tap Create API key, then copy it and paste it here.</string>
     <string name="api_key_link_no_browser">No browser found. Open aistudio.google.com/apikey on any device to create a key.</string>
+    <!-- Trends summary without Gemini (locally detected patterns) -->
+    <string name="trends_local_summary_no_key">Detected on this phone. Add a Gemini key in Settings for a fuller summary.</string>
+    <string name="trends_local_summary_gemini_failed">Detected on this phone. Gemini summary unavailable: %1$s</string>
+    <!-- Trip confirmation on Trends -->
+    <string name="trip_check_label">Trip check</string>
+    <string name="trip_question">Were you on a trip around %1$s?</string>
+    <string name="trip_question_same_day">Did you go on a day trip on %1$s?</string>
+    <string name="trip_yes">Yes</string>
+    <string name="trip_no">No</string>
+    <string name="trip_not_now">Not now</string>
+    <plurals name="trip_evidence_stops">
+        <item quantity="one">%1$d fuel stop</item>
+        <item quantity="other">%1$d fuel stops</item>
+    </plurals>
+    <plurals name="trip_evidence_fills_same_day">
+        <item quantity="one">%1$d fuel fill, same day</item>
+        <item quantity="other">%1$d fuel fills at different pumps, same day</item>
+    </plurals>
+    <string name="trip_evidence_fuel">%1$s fuel</string>
+    <plurals name="trip_evidence_tolls">
+        <item quantity="one">%1$d toll</item>
+        <item quantity="other">%1$d tolls</item>
+    </plurals>
+    <plurals name="trip_evidence_stays">
+        <item quantity="one">%1$d hotel stay</item>
+        <item quantity="other">%1$d hotel stays</item>
+    </plurals>
+    <plurals name="trip_evidence_meals">
+        <item quantity="one">%1$d meal out</item>
+        <item quantity="other">%1$d meals out</item>
+    </plurals>
+    <string name="trip_name_title">Thanks! Want to name this trip?</string>
+    <string name="trip_name_hint">Trip name (optional)</string>
+    <string name="trip_name_skip">Skip</string>
+    <string name="trip_name_save">Save</string>
+    <string name="trip_answers_title">Your trip answers (%1$d)</string>
+    <string name="trip_answers_show">Show</string>
+    <string name="trip_answers_hide">Hide</string>
+    <string name="trip_answers_hint">See or change what you answered about possible trips.</string>
+    <string name="trip_answer_yes">You said: Yes, a trip</string>
+    <string name="trip_answer_no">You said: No, not a trip</string>
+    <string name="trip_answer_skipped">Skipped</string>
+    <string name="trip_answer_named">%1$s · %2$s</string>
+    <string name="trip_change">Change</string>
+    <string name="trip_mark_yes">It was a trip</string>
+    <string name="trip_mark_no">Not a trip</string>
+    <string name="trip_forget">Ask again later</string>
+    <string name="trip_cancel">Cancel</string>
 </resources>

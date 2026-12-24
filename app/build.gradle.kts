@@ -50,8 +50,8 @@ android {
         applicationId = "app.smspend"
         minSdk = 26
         targetSdk = 36
-        versionCode = 131
-        versionName = "1.3.1"
+        versionCode = 150
+        versionName = "1.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -157,6 +157,8 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.17")
     testImplementation("androidx.test:core:1.7.0")
     testImplementation("androidx.room:room-testing:$room")
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("androidx.work:work-testing:2.12.0")
     androidTestImplementation("androidx.room:room-testing:$room")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

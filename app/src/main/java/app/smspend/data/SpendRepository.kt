@@ -5,6 +5,8 @@ import app.smspend.domain.CategoryBucket
 import app.smspend.domain.PeriodAccounting
 import app.smspend.domain.RecurringDetector
 import app.smspend.domain.SpendCategory
+import app.smspend.domain.SpendInsightText
+import app.smspend.domain.SpendInsights
 import app.smspend.util.DateRanges
 import app.smspend.util.InboxScanWindow
 import androidx.room.withTransaction
@@ -45,10 +47,13 @@ class SpendRepository(
     private val learnedDao get() = db.learnedTxDecisions()
     private val pairDao get() = db.selfTransferPairs()
     private val verdictDao get() = db.aiSmsVerdicts()
+    private val tripAnswerDao get() = db.tripAnswers()
     private val scanMutex = Mutex()
     private val triageMutex = Mutex()
 
     companion object {
+        /** Months before last month loaded so the fuel baseline reflects the user's usual habits. */
+        const val INSIGHT_HISTORY_MONTHS = 6
         /** ± window to merge a UPI notification onto a bank SMS transaction. */
         const val UPI_MERGE_WINDOW_MS = 30L * 60 * 1000
         private const val UPI_EVENT_RETENTION_MS = 7L * 24 * 60 * 60 * 1000
@@ -370,6 +375,131 @@ class SpendRepository(
         }
 
     /**
+     * Likely causes behind this month's changes (fuel trips, one-off purchases, order
+     * patterns), detected locally. Used as evidence for Gemini and for the no-Gemini summary.
+     */
+    suspend fun detectTrendInsights(nowMs: Long = System.currentTimeMillis()): SpendInsights.Result =
+        trendInsightsAndAnswers(nowMs).first
+
+    private suspend fun trendInsightsAndAnswers(
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<SpendInsights.Result, List<TripAnswerEntity>> {
+        val thisMonth = DateRanges.monthWindow(0, nowMs)
+        val lastMonth = DateRanges.monthWindow(1, nowMs)
+        val historyStart = DateRanges.monthWindow(INSIGHT_HISTORY_MONTHS, nowMs).startMs
+        val rows = txDao.listInRange(historyStart, thisMonth.endExclusiveMs)
+        val stored = tripAnswerDao.listAll()
+        val result = SpendInsights.analyze(
+            rows = rows,
+            lastStart = lastMonth.startMs,
+            thisStart = thisMonth.startMs,
+            thisEnd = thisMonth.endExclusiveMs,
+            nowMs = nowMs,
+            answers = stored.map { it.toTripAnswer() },
+        )
+        return result to stored
+    }
+
+    /** Everything the Trends trip cards need: the next question and the past answers. */
+    suspend fun tripCheckState(nowMs: Long = System.currentTimeMillis()): TripCheckState {
+        val (result, stored) = trendInsightsAndAnswers(nowMs)
+        val lastMonthStart = DateRanges.monthWindow(1, nowMs).startMs
+        return TripCheckState(
+            question = result.question,
+            answers = stored.map { e ->
+                // Show the trip as it looks now (it may have grown since the answer).
+                val current = result.candidates.firstOrNull { c ->
+                    c.verdict != SpendInsights.TripVerdict.NONE && matchesStored(c, e)
+                }
+                TripAnswerRow(
+                    id = e.id,
+                    answer = e.answer,
+                    name = e.name,
+                    startMs = current?.startMs ?: e.startMs,
+                    endMs = current?.endMs ?: e.endMs,
+                    stops = current?.stops ?: e.stops,
+                    fuelPaise = current?.fuelPaise ?: e.fuelPaise,
+                    tolls = current?.tolls ?: e.tolls,
+                    stays = current?.stays ?: e.stays,
+                    meals = current?.diningAway ?: e.meals,
+                    sameDay = e.sameDay,
+                    answeredAt = e.answeredAt,
+                )
+            },
+            detectedTrips = result.candidates.filter { it.endMs >= lastMonthStart },
+        )
+    }
+
+    private fun matchesStored(c: SpendInsights.Trip, e: TripAnswerEntity): Boolean {
+        val keys = e.sourceKeySet()
+        if (c.sourceKeys.any { it in keys }) return true
+        return c.sameDay == e.sameDay && e.startMs <= c.endMs && c.startMs <= e.endMs
+    }
+
+    /**
+     * Records Yes / No / dismissed for a candidate. If an earlier answer already belongs to
+     * this trip (shared payments or overlapping dates), that row is updated instead of adding
+     * a second one.
+     */
+    suspend fun answerTrip(
+        trip: SpendInsights.Trip,
+        answer: String,
+        name: String = "",
+        existingId: Long? = null,
+    ) {
+        val stored = tripAnswerDao.listAll()
+        val existing = existingId?.let { id -> stored.firstOrNull { it.id == id } }
+            ?: stored.firstOrNull { matchesStored(trip, it) }
+        val cleanName = if (answer == TripAnswerEntity.YES) SpendInsightText.cleanTripName(name) else ""
+        tripAnswerDao.upsert(
+            TripAnswerEntity(
+                id = existing?.id ?: 0,
+                answer = answer,
+                name = cleanName,
+                sourceKeys = (trip.sourceKeys + (existing?.sourceKeySet() ?: emptySet())).distinct().sorted().joinToString(","),
+                startMs = minOf(trip.startMs, existing?.startMs ?: trip.startMs),
+                endMs = maxOf(trip.endMs, existing?.endMs ?: trip.endMs),
+                sameDay = trip.sameDay,
+                differentPumps = trip.differentPumps,
+                stops = trip.stops,
+                fuelPaise = trip.fuelPaise,
+                typicalFillPaise = trip.typicalFillPaise,
+                maxGapDays = trip.maxGapDays,
+                usualGapDays = trip.usualGapDays ?: -1.0,
+                tolls = trip.tolls,
+                stays = trip.stays,
+                meals = trip.diningAway,
+            ),
+        )
+    }
+
+    /** Changes a past answer (and optionally its name). */
+    suspend fun updateTripAnswer(id: Long, answer: String, name: String) {
+        val e = tripAnswerDao.get(id) ?: return
+        tripAnswerDao.upsert(
+            e.copy(
+                answer = answer,
+                name = if (answer == TripAnswerEntity.YES) SpendInsightText.cleanTripName(name) else "",
+                answeredAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    /** Forgets a past answer, so the trip can be asked about again. */
+    suspend fun deleteTripAnswer(id: Long) = tripAnswerDao.delete(id)
+
+    /** Clears every trip answer (used by "Reset trip answers"). */
+    suspend fun clearTripAnswers() = tripAnswerDao.clearAll()
+
+    /**
+     * Local "What changed" bullets for when there is no Gemini key or Gemini fails:
+     * one bullet per detected cause. Empty when nothing notable was detected.
+     */
+    suspend fun localTrendBullets(): List<TrendsBullet> =
+        SpendInsightText.fallbackBullets(detectTrendInsights().insights)
+            .map { TrendsBullet(text = it.text, tone = it.tone) }
+
+    /**
      * Gemini bullet summary of what changed this month vs last (amounts, frequency,
      * missed recurring payments). Throws with a user-facing message on failure.
      */
@@ -382,6 +512,7 @@ class SpendRepository(
         if (hints.isEmpty()) {
             throw IllegalStateException("Not enough spend yet for a summary")
         }
+        val insightLines = SpendInsightText.promptLines(detectTrendInsights().insights)
         val overdue = listOverdueRecurring().map {
             UpcomingSpendHint(
                 displayName = it.displayName,
@@ -404,6 +535,7 @@ class SpendRepository(
                 )
             },
             overdue,
+            insightLines = insightLines,
         )
         return when (result) {
             is GeminiResult.Success ->
@@ -2830,3 +2962,17 @@ class SpendRepository(
         memDao.deleteByCategory(SpendCategory.OTHER.name)
     }
 }
+
+internal fun TripAnswerEntity.toTripAnswer() = SpendInsights.TripAnswer(
+    id = id,
+    verdict = when (answer) {
+        TripAnswerEntity.YES -> SpendInsights.TripVerdict.YES
+        TripAnswerEntity.NO -> SpendInsights.TripVerdict.NO
+        else -> SpendInsights.TripVerdict.DISMISSED
+    },
+    name = name,
+    sourceKeys = sourceKeySet(),
+    startMs = startMs,
+    endMs = endMs,
+    sameDay = sameDay,
+)
